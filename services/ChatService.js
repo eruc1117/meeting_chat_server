@@ -49,13 +49,15 @@ class ChatService {
 
   /** 依名稱模糊搜尋群組 */
   static async searchGroupsByName(name, limit = 20) {
+    // M-07 修正：跳脫 ILIKE 萬用字元，避免使用者以 % / _ 改變搜尋語意
+    const escaped = name.replace(/[\\%_]/g, '\\$&');
     const result = await db.query(
       `SELECT id, name, owner_id, created_at
        FROM groups
        WHERE name ILIKE '%' || $1 || '%'
        ORDER BY id
        LIMIT $2`,
-      [name, limit]
+      [escaped, limit]
     );
     return result.rows;
   }
