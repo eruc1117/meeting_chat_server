@@ -18,7 +18,13 @@ const io = new Server(server, {
     origin: allowedOrigins,
     credentials: true,
   },
+  // H-05 修正：限制單一 socket 封包大小（預設 1MB 過大，聊天訊息用不到）
+  maxHttpBufferSize: 100 * 1024,
 });
+
+// H-05 修正：payload 驗證與訊息長度上限
+const MAX_MESSAGE_LENGTH = 2000;
+const isValidId = (v) => Number.isInteger(v) && v > 0;
 
 // 讓 REST 路由（routes/chat.js）能透過 req.app.get('io') 廣播事件
 app.set('io', io);
@@ -56,20 +62,37 @@ io.on('connection', async (socket) => {
     console.error('[Socket] failed to join rooms', err.message);
   }
 
+  // H-05 修正：per-socket 傳訊速率限制（10 秒內最多 20 則）
+  const msgTimestamps = [];
+  const allowMessage = () => {
+    const now = Date.now();
+    while (msgTimestamps.length && now - msgTimestamps[0] > 10_000) msgTimestamps.shift();
+    if (msgTimestamps.length >= 20) return false;
+    msgTimestamps.push(now);
+    return true;
+  };
+
   // ── 發送訊息 ──────────────────────────────────────────
-  socket.on('send_group_message', async ({ groupId, content }, ack) => {
-    // 基本驗證
-    if (!groupId || !content || !content.trim()) {
-      return ack?.({ error: 'INVALID_PAYLOAD' });
-    }
-
-    // 權限驗證：確認使用者在群組內
-    const inGroup = await ChatService.isUserInGroup(userId, groupId);
-    if (!inGroup) {
-      return ack?.({ error: 'E005_FORBIDDEN' });
-    }
-
+  socket.on('send_group_message', async (payload, ack) => {
     try {
+      // H-05 修正：payload 型別/長度驗證（groupId 必為正整數、content 必為字串且 ≤ 2000 字）
+      const { groupId, content } = payload || {};
+      if (!isValidId(groupId) || typeof content !== 'string' || !content.trim()) {
+        return ack?.({ error: 'INVALID_PAYLOAD' });
+      }
+      if (content.length > MAX_MESSAGE_LENGTH) {
+        return ack?.({ error: 'MESSAGE_TOO_LONG' });
+      }
+      if (!allowMessage()) {
+        return ack?.({ error: 'E429_RATE_LIMIT' });
+      }
+
+      // 權限驗證：確認使用者在群組內
+      const inGroup = await ChatService.isUserInGroup(userId, groupId);
+      if (!inGroup) {
+        return ack?.({ error: 'E005_FORBIDDEN' });
+      }
+
       // 寫入資料庫（非同步）
       const msg = await ChatService.saveMessage(groupId, userId, content.trim());
 
@@ -78,18 +101,23 @@ io.on('connection', async (socket) => {
 
       ack?.({ ok: true, message: msg });
     } catch (err) {
-      console.error('[Socket] saveMessage error', err.message);
+      console.error('[Socket] send_group_message error', err.message);
       ack?.({ error: 'E000_INTERNAL_ERROR' });
     }
   });
 
   // ── 斷線重連補發 ──────────────────────────────────────
-  socket.on('sync_messages', async ({ groupId, lastMessageId }, ack) => {
-    const inGroup = await ChatService.isUserInGroup(userId, groupId);
-    if (!inGroup) return ack?.({ error: 'E005_FORBIDDEN' });
-
+  socket.on('sync_messages', async (payload, ack) => {
     try {
-      const messages = await ChatService.getGroupMessages(groupId, lastMessageId);
+      const { groupId, lastMessageId } = payload || {};
+      if (!isValidId(groupId) || (lastMessageId != null && !isValidId(lastMessageId))) {
+        return ack?.({ error: 'INVALID_PAYLOAD' });
+      }
+
+      const inGroup = await ChatService.isUserInGroup(userId, groupId);
+      if (!inGroup) return ack?.({ error: 'E005_FORBIDDEN' });
+
+      const messages = await ChatService.getGroupMessages(groupId, lastMessageId ?? null);
       ack?.({ ok: true, messages });
     } catch (err) {
       console.error('[Socket] sync_messages error', err.message);

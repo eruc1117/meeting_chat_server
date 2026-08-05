@@ -4,6 +4,9 @@ const jwt = require('jsonwebtoken');
 const ChatService = require('../services/ChatService');
 require('dotenv').config();
 
+// H-05 修正：群組名稱與搜尋字串長度上限
+const MAX_GROUP_NAME_LENGTH = 100;
+
 /** JWT 驗證 Middleware */
 const auth = (req, res, next) => {
   const header = req.headers.authorization;
@@ -32,8 +35,11 @@ router.get('/groups', auth, async (req, res) => {
 /** POST /api/chat/groups — 建立群組 */
 router.post('/groups', auth, async (req, res) => {
   const { name } = req.body;
-  if (!name || !name.trim()) {
+  if (!name || typeof name !== 'string' || !name.trim()) {
     return res.status(400).json({ message: '群組名稱不可為空', error: { code: 'E010_INVALID_INPUT' } });
+  }
+  if (name.trim().length > MAX_GROUP_NAME_LENGTH) {
+    return res.status(400).json({ message: `群組名稱不可超過 ${MAX_GROUP_NAME_LENGTH} 字元`, error: { code: 'E010_INVALID_INPUT' } });
   }
   try {
     const group = await ChatService.createGroup(name.trim(), req.user.id);
@@ -46,9 +52,12 @@ router.post('/groups', auth, async (req, res) => {
 
 /** GET /api/chat/groups/search?name=xxx — 依名稱搜尋群組 */
 router.get('/groups/search', auth, async (req, res) => {
-  const name = (req.query.name || '').trim();
+  const name = (typeof req.query.name === 'string' ? req.query.name : '').trim();
   if (!name) {
     return res.status(400).json({ message: '請提供搜尋名稱', error: { code: 'E010_INVALID_INPUT' } });
+  }
+  if (name.length > MAX_GROUP_NAME_LENGTH) {
+    return res.status(400).json({ message: '搜尋名稱過長', error: { code: 'E010_INVALID_INPUT' } });
   }
   try {
     const groups = await ChatService.searchGroupsByName(name);
@@ -120,8 +129,11 @@ router.put('/groups/:id', auth, async (req, res) => {
   if (isNaN(groupId)) {
     return res.status(400).json({ message: '無效的群組 ID', error: { code: 'E010_INVALID_INPUT' } });
   }
-  if (!name || !name.trim()) {
+  if (!name || typeof name !== 'string' || !name.trim()) {
     return res.status(400).json({ message: '群組名稱不可為空', error: { code: 'E010_INVALID_INPUT' } });
+  }
+  if (name.trim().length > MAX_GROUP_NAME_LENGTH) {
+    return res.status(400).json({ message: `群組名稱不可超過 ${MAX_GROUP_NAME_LENGTH} 字元`, error: { code: 'E010_INVALID_INPUT' } });
   }
   try {
     const isOwner = await ChatService.isGroupOwner(groupId, req.user.id);
