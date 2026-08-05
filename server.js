@@ -1,3 +1,4 @@
+require('./utils/validateEnv')();
 const http = require('http');
 const { Server } = require('socket.io');
 const jwt = require('jsonwebtoken');
